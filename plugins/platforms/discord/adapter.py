@@ -1203,6 +1203,31 @@ class DiscordAdapter(BasePlatformAdapter):
                         if "*" not in _free_channels and not (_channel_keys & _free_channels):
                             return
 
+                # Reply-target filtering (fork addition on top of upstream's
+                # @mention gate above). Discord replies don't require an
+                # @mention, so this runs independently of the mentions gate:
+                #   - reply to another user (not us, not the sender) -> silent
+                #   - reply to us            -> respond (fall through)
+                #   - reply to own message   -> normal follow-up (fall through)
+                # Uses raw message.reference so it works whether or not Discord
+                # added a reply-ping chip to message.mentions.
+                if not isinstance(message.channel, discord.DMChannel):
+                    _bot_uid = self._client.user.id if self._client.user else None
+                    try:
+                        _ref = getattr(message, "reference", None)
+                        _resolved = getattr(_ref, "resolved", None) if _ref else None
+                        _ref_author = getattr(_resolved, "author", None) if _resolved else None
+                        _ref_author_id = getattr(_ref_author, "id", None) if _ref_author else None
+                        _sender_id = getattr(message.author, "id", None)
+                        if (
+                            _ref_author_id is not None
+                            and _ref_author_id != _bot_uid
+                            and _ref_author_id != _sender_id
+                        ):
+                            return
+                    except Exception:
+                        pass
+
                 await self._handle_message(message, role_authorized=_role_authorized)
 
             @self._client.event
