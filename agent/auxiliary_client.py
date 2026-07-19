@@ -2595,6 +2595,18 @@ def _try_anthropic(explicit_api_key: str = None) -> Tuple[Optional[Any], Optiona
     pool_present, entry = _select_pool_entry("anthropic")
     if pool_present and entry is not None:
         token = explicit_api_key or _pool_runtime_api_key(entry)
+        # Pool entries may contain stale OAuth tokens persisted in env vars
+        # (e.g. ANTHROPIC_TOKEN saved during setup). If a refreshable Claude
+        # Code credential exists in ~/.claude/.credentials.json, prefer it —
+        # mirrors the logic in resolve_anthropic_token().
+        try:
+            from agent.anthropic_adapter import _prefer_refreshable_claude_code_token, read_claude_code_credentials
+            creds = read_claude_code_credentials()
+            preferred = _prefer_refreshable_claude_code_token(token, creds)
+            if preferred:
+                token = preferred
+        except ImportError:
+            pass
     else:
         # Pool absent, OR pool present but no usable entry (expired token +
         # stale refresh_token, all entries exhausted, etc). Fall through to the
