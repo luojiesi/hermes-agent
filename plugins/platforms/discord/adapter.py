@@ -743,6 +743,35 @@ def _read_dm_role_auth_guild() -> Optional[int]:
     return guild_id if guild_id > 0 else None
 
 
+def _read_command_sync_guild() -> Optional[int]:
+    """Return the guild ID for instant slash-command sync, or None.
+
+    Reads ``discord.command_sync_guild`` from config.yaml. When set, slash
+    commands are copied to that single guild and synced there, which takes
+    effect immediately instead of the up-to-1-hour propagation delay of a
+    global sync. Useful for a personal/dev server where you iterate on
+    commands and want them live right away.
+
+    Like ``dm_role_auth_guild`` this is a config.yaml-only behavioral
+    setting (guild IDs aren't secrets). Accepts ints or numeric strings;
+    anything else returns None, falling back to the normal global sync.
+    """
+    try:
+        from hermes_cli.config import read_raw_config
+        cfg = read_raw_config() or {}
+        discord_cfg = cfg.get("discord", {}) or {}
+        raw = discord_cfg.get("command_sync_guild")
+    except Exception:
+        return None
+    if raw is None or raw == "":
+        return None
+    try:
+        guild_id = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return guild_id if guild_id > 0 else None
+
+
 # Default timeout for Discord interactive button views (exec approval, slash
 # confirm, update prompt, clarify choice). Used when the user has not set
 # ``approvals.discord_prompt_timeout`` in config.yaml. 300s (5 min) matches
@@ -1677,6 +1706,32 @@ class DiscordAdapter(BasePlatformAdapter):
             if sync_policy == "off":
                 logger.info("[%s] Skipping Discord slash command sync (policy=off)", self.name)
                 return
+
+            # Optional guild-scoped instant sync: when discord.command_sync_guild
+            # is configured, copy global commands to that single guild and sync
+            # there. Guild syncs take effect immediately (no ~1h propagation),
+            # which is ideal for a personal/dev server. Falls through to the
+            # normal global sync policies below when unset.
+            _sync_guild_id = _read_command_sync_guild()
+            if _sync_guild_id is not None:
+                try:
+                    import discord as _discord
+                    _guild_obj = _discord.Object(id=_sync_guild_id)
+                    self._client.tree.copy_global_to(guild=_guild_obj)
+                    synced = await asyncio.wait_for(
+                        self._client.tree.sync(guild=_guild_obj), timeout=30
+                    )
+                    logger.info(
+                        "[%s] Synced %d slash command(s) to guild %s (instant)",
+                        self.name, len(synced), _sync_guild_id,
+                    )
+                    return
+                except Exception as e:
+                    logger.warning(
+                        "[%s] Guild-scoped slash sync failed for guild %s, "
+                        "falling back to global sync: %s",
+                        self.name, _sync_guild_id, e, exc_info=True,
+                    )
 
             if sync_policy == "bulk":
                 synced = await asyncio.wait_for(self._client.tree.sync(), timeout=30)
