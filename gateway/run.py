@@ -7279,8 +7279,116 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
         asyncio.create_task(self._drain_control_watcher())
 
         logger.info("Press Ctrl+C to stop")
-        
+
+        # Execute post-restart task if one was queued before restart
+        asyncio.create_task(self._execute_post_restart_task())
+
         return True
+
+    async def _execute_post_restart_task(self):
+        """Check for and execute a post-restart task queued before gateway restart.
+
+        The task file is at ~/.hermes/.post_restart_task.json with format:
+        {
+            "prompt": "what to do after restart",
+            "deliver": "origin" or "discord" or "discord:chat_id",
+            "chat_id": "optional chat_id for context",
+            "created_at": "ISO timestamp"
+        }
+
+        The file is deleted after reading (even if execution fails) to avoid
+        re-executing on the next restart.
+        """
+        import json as _json
+        task_path = _hermes_home / ".post_restart_task.json"
+        if not task_path.exists():
+            return
+
+        try:
+            task = _json.loads(task_path.read_text())
+            task_path.unlink()  # Delete immediately to prevent re-execution
+        except Exception as e:
+            logger.error("Failed to read post-restart task: %s", e)
+            try:
+                task_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            return
+
+        prompt = task.get("prompt", "")
+        deliver = task.get("deliver", "origin")
+        chat_id = task.get("chat_id", "")
+        if not prompt:
+            return
+
+        logger.info("Executing post-restart task: %s", prompt[:100])
+
+        # Wait for platforms to fully connect
+        await asyncio.sleep(5)
+
+        target_adapter = None
+        target_chat_id = chat_id
+
+        try:
+            # Find the target adapter and chat_id for delivery
+            if ":" in deliver:
+                platform_name, target_chat_id = deliver.split(":", 1)
+            else:
+                platform_name = deliver
+
+            # For "origin" delivery, resolve the most recently active session's source
+            if platform_name == "origin" and not target_chat_id:
+                try:
+                    recent = self.session_store.list_sessions()
+                    last_source = recent[0].origin if recent else None
+                    if last_source is not None and last_source.platform is not None:
+                        platform_name = last_source.platform.value
+                        target_chat_id = last_source.chat_id
+                        logger.info("Post-restart: resolved origin to %s:%s", platform_name, target_chat_id)
+                except Exception as e:
+                    logger.warning("Post-restart: could not resolve origin: %s", e)
+
+            for p, adapter in self.adapters.items():
+                if p.value == platform_name or (platform_name == "origin" and not target_adapter):
+                    target_adapter = adapter
+                    if not target_chat_id:
+                        target_chat_id = getattr(adapter, 'home_chat_id', '') or ''
+                    break
+
+            if not target_adapter and self.adapters:
+                target_adapter = next(iter(self.adapters.values()))
+
+            # Run the prompt through the agent — use the same model/provider
+            # as the gateway's main config to avoid routing issues
+            from run_agent import AIAgent
+
+            def _run_sync():
+                agent = AIAgent(
+                    model=os.getenv("HERMES_MODEL", "claude-sonnet-4-20250514"),
+                    provider=os.getenv("HERMES_INFERENCE_PROVIDER", "anthropic"),
+                    max_iterations=30,
+                    quiet_mode=True,
+                    platform="gateway",
+                    session_db=getattr(self._session_db, "_db", self._session_db),
+                )
+                result = agent.run_conversation(user_message=prompt)
+                return result.get("final_response", "") if isinstance(result, dict) else str(result)
+
+            response = await asyncio.to_thread(_run_sync)
+
+            if target_adapter and target_chat_id:
+                await target_adapter.send(target_chat_id, f"\U0001F4CB **\u91cd\u542f\u540e\u4efb\u52a1\u5b8c\u6210\uff1a**\n\n{response}")
+                logger.info("Post-restart task completed and delivered")
+            else:
+                logger.warning("Post-restart task completed but no delivery target: %s", response[:200])
+
+        except Exception as e:
+            logger.error("Post-restart task execution failed: %s", e, exc_info=True)
+            try:
+                if target_adapter and target_chat_id:
+                    await target_adapter.send(target_chat_id, f"\u26a0\ufe0f \u91cd\u542f\u540e\u4efb\u52a1\u6267\u884c\u5931\u8d25: {e}")
+            except Exception:
+                pass
 
     async def _handoff_watcher(self, interval: float = 2.0) -> None:
         """Background task that processes pending CLI→gateway session handoffs.
