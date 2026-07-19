@@ -1100,8 +1100,16 @@ def _load_local_whisper_model(model_name: str):
     library load failure fall back to CPU + int8.
     """
     from faster_whisper import WhisperModel
+
+    # Honor explicit device / compute_type from config.yaml (stt.local.*).
+    # A user on a CPU-only box (e.g. WSL2 without CUDA-on-WSL) can pin
+    # device="cpu"/compute_type="int8" to skip the doomed CUDA probe entirely.
+    _local_cfg = _load_stt_config().get("local", {})
+    _device = _local_cfg.get("device") or "auto"
+    _compute_type = _local_cfg.get("compute_type") or "auto"
+
     try:
-        return WhisperModel(model_name, device="auto", compute_type="auto")
+        return WhisperModel(model_name, device=_device, compute_type=_compute_type)
     except Exception as exc:
         if not _looks_like_cuda_lib_error(exc):
             raise
