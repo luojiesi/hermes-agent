@@ -2051,6 +2051,72 @@ class GatewaySlashCommandsMixin:
         prefix = "✓" if result.success else "✗"
         return f"{prefix} {result.message}"
 
+    async def _handle_geminiflash_command(self, event: MessageEvent) -> str:
+        """Emergency switch to Gemini 2.5 Flash via free API key.
+
+        This command bypasses the LLM entirely — it rewrites config.yaml
+        to use Gemini 2.5 Flash through Google's OpenAI-compatible endpoint,
+        so it works even when both Anthropic and OpenAI are down.
+        """
+        import yaml
+        from gateway.run import _hermes_home
+
+        config_path = _hermes_home / "config.yaml"
+        gemini_key = os.getenv("GEMINI_API_KEY", "")
+        if not gemini_key:
+            return "⚠️ No GEMINI_API_KEY found in .env — cannot switch to Gemini Flash."
+
+        try:
+            user_config = {}
+            if config_path.exists():
+                with open(config_path, encoding="utf-8") as f:
+                    user_config = yaml.safe_load(f) or {}
+
+            # Save current model info for the status message
+            old_model = "unknown"
+            old_provider = "unknown"
+            model_cfg = user_config.get("model", {})
+            if isinstance(model_cfg, str):
+                old_model = model_cfg
+            elif isinstance(model_cfg, dict):
+                old_model = model_cfg.get("default", "unknown")
+                old_provider = model_cfg.get("provider", "unknown")
+
+            # Switch model to gemini-2.5-flash via custom provider
+            if "model" not in user_config or not isinstance(user_config["model"], dict):
+                user_config["model"] = {}
+            user_config["model"]["default"] = "gemini-2.5-flash"
+            user_config["model"]["provider"] = "custom"
+
+            # Set up custom endpoint for Gemini
+            if "custom_endpoint" not in user_config:
+                user_config["custom_endpoint"] = {}
+            user_config["custom_endpoint"]["base_url"] = (
+                "https://generativelanguage.googleapis.com/v1beta/openai"
+            )
+            user_config["custom_endpoint"]["api_key_env"] = "GEMINI_API_KEY"
+
+            with open(config_path, "w", encoding="utf-8") as f:
+                yaml.dump(user_config, f, default_flow_style=False, sort_keys=False)
+
+            # Also set env vars so in-process agents pick it up immediately
+            os.environ["HERMES_MODEL"] = "gemini-2.5-flash"
+            os.environ["HERMES_INFERENCE_PROVIDER"] = "custom"
+            os.environ["OPENAI_BASE_URL"] = (
+                "https://generativelanguage.googleapis.com/v1beta/openai"
+            )
+            os.environ["OPENAI_API_KEY"] = gemini_key
+
+            return (
+                "🔄 **Emergency switch to Gemini 2.5 Flash** ✅\n"
+                f"**Was:** `{old_model}` via {old_provider}\n"
+                f"**Now:** `gemini-2.5-flash` via Google AI Studio\n"
+                "\n_(takes effect on next message)_\n"
+                "\nTo switch back: `/model anthropic:claude-opus-4.6`"
+            )
+        except Exception as e:
+            return f"⚠️ Failed to switch to Gemini Flash: {e}"
+
     async def _handle_personality_command(self, event: MessageEvent) -> str:
         """Handle /personality command - list or set a personality."""
         from gateway.run import _hermes_home, _load_gateway_config

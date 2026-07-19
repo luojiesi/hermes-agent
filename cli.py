@@ -8224,6 +8224,58 @@ class HermesCLI(CLIAgentSetupMixin, CLICommandsMixin):
         if result.success and result.requires_new_session:
             _cprint("    Tip: `/reset` starts a new session immediately.")
 
+    def _handle_geminiflash_command(self):
+        """Emergency switch to Gemini 2.5 Flash via free API key."""
+        import yaml
+
+        config_path = Path.home() / ".hermes" / "config.yaml"
+        gemini_key = os.environ.get("GEMINI_API_KEY", "")
+        if not gemini_key:
+            _cprint("\033[1;31m⚠️ No GEMINI_API_KEY in .env\033[0m")
+            return
+
+        try:
+            user_config = {}
+            if config_path.exists():
+                with open(config_path, encoding="utf-8") as f:
+                    user_config = yaml.safe_load(f) or {}
+
+            old_model = self.model or "unknown"
+            old_provider = self.provider or self.requested_provider or "unknown"
+
+            if "model" not in user_config or not isinstance(user_config["model"], dict):
+                user_config["model"] = {}
+            user_config["model"]["default"] = "gemini-2.5-flash"
+            user_config["model"]["provider"] = "custom"
+
+            if "custom_endpoint" not in user_config:
+                user_config["custom_endpoint"] = {}
+            user_config["custom_endpoint"]["base_url"] = (
+                "https://generativelanguage.googleapis.com/v1beta/openai"
+            )
+            user_config["custom_endpoint"]["api_key_env"] = "GEMINI_API_KEY"
+
+            with open(config_path, "w", encoding="utf-8") as f:
+                yaml.dump(user_config, f, default_flow_style=False, sort_keys=False)
+
+            # Update in-process state
+            self.model = "gemini-2.5-flash"
+            self.provider = "custom"
+            self.requested_provider = "custom"
+            self.base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+            self.api_key = gemini_key
+            os.environ["HERMES_MODEL"] = "gemini-2.5-flash"
+            os.environ["HERMES_INFERENCE_PROVIDER"] = "custom"
+            os.environ["OPENAI_BASE_URL"] = self.base_url
+            os.environ["OPENAI_API_KEY"] = gemini_key
+
+            _cprint(f"\033[1;32m🔄 Emergency switch to Gemini 2.5 Flash ✅\033[0m")
+            _cprint(f"  Was: {old_model} via {old_provider}")
+            _cprint(f"  Now: gemini-2.5-flash via Google AI Studio")
+            _cprint(f"  To switch back: /model anthropic:claude-opus-4.6")
+        except Exception as e:
+            _cprint(f"\033[1;31m⚠️ Failed: {e}\033[0m")
+
     def _should_handle_model_command_inline(self, text: str, has_images: bool = False) -> bool:
         """Return True when /model should be handled immediately on the UI thread."""
         if not text or has_images or not _looks_like_slash_command(text):
@@ -8552,6 +8604,8 @@ class HermesCLI(CLIAgentSetupMixin, CLICommandsMixin):
             self._handle_model_switch(cmd_original)
         elif canonical == "codex-runtime":
             self._handle_codex_runtime(cmd_original)
+        elif canonical == "geminiflash":
+            self._handle_geminiflash_command()
 
         elif canonical == "personality":
             # Use original case (handler lowercases the personality name itself)

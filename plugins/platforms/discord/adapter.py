@@ -4137,6 +4137,10 @@ class DiscordAdapter(BasePlatformAdapter):
         async def slash_usage(interaction: discord.Interaction):
             await self._run_simple_slash(interaction, "/usage")
 
+        @tree.command(name="geminiflash", description="Emergency switch to Gemini 2.5 Flash")
+        async def slash_geminiflash(interaction: discord.Interaction):
+            await self._run_simple_slash(interaction, "/geminiflash")
+
         @tree.command(name="help", description="Show available commands")
         async def slash_help(interaction: discord.Interaction):
             await self._run_simple_slash(interaction, "/help")
